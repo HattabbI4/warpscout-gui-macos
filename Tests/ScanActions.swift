@@ -5,6 +5,12 @@ import Foundation
   static func fixture(_ command: String) {
     FileManager.default.createFile(atPath: "fixture-called", contents: nil)
     if command == "scan" {
+      if CommandLine.arguments.last == "-h" {
+        let legacy = FileManager.default.fileExists(atPath: "legacy-core")
+        print("  -padding RANGE       bytes per packet" + (legacy ? "" : " (default 16-128)"))
+        print("  -random-trailers     random trailers" + (legacy ? "" : " (default true)"))
+        return
+      }
       if !CommandLine.arguments.contains("-exclude-node")
         && (CommandLine.arguments.contains("-gen-junk") || CommandLine.arguments.contains("fail"))
       {
@@ -99,6 +105,66 @@ import Foundation
     precondition(keys == after && previous == resultAfter)
     print("PASS path conflicts before registration or scan; account and last scan preserved")
   }
+  @MainActor static func checkAWG31Settings(in directory: URL) async throws {
+    let binary = URL(fileURLWithPath: CommandLine.arguments[0])
+    let engine = Engine(dir: directory, executable: binary)
+    try Data(#"{"private_key":"TEST","peer_public_key":"TEST"}"#.utf8).write(to: engine.account)
+
+    func checkProxy(_ engine: Engine, padding: String, trailers: Bool) async throws {
+      let proxy = Task { await engine.connect(engine.scan.rows[0]) }
+      try await until { engine.ready }
+      let data = try Data(contentsOf: directory.appendingPathComponent("proxy-args"))
+      let args = try JSONDecoder().decode([String].self, from: data)
+      precondition(zip(args, args.dropFirst()).contains { $0 == "-padding" && $1 == padding })
+      precondition(args.contains("-random-trailers=\(trailers)"))
+      engine.stopProxy()
+      await proxy.value
+    }
+
+    for (extra, padding, trailers) in [
+      ([String](), "16-128", true), (["-random-trailers=false"], "16-128", false),
+      (["-padding", "0", "-random-trailers=false"], "0", false),
+      (["-padding", "5-9", "-random-trailers"], "5-9", true),
+    ] {
+      let task = Task { await engine.start(["-p", "awg31"] + extra) }
+      try await until { engine.scan.rows.count == 3 }
+      engine.stop()
+      await task.value
+      let saved = Engine(dir: directory, executable: binary)
+      precondition(saved.scan.nativeProfile == nil && saved.scan.date != nil)
+      let conf = String(decoding: try saved.config(saved.scan.rows[0]), as: UTF8.self)
+      precondition(conf.contains("ContentPaddingAddition = " + padding))
+      precondition(conf.contains("RandomTrailers = on") == trailers)
+      try await checkProxy(saved, padding: padding, trailers: trailers)
+      engine.scan = Scan()
+    }
+
+    try Data().write(to: directory.appendingPathComponent("legacy-core"))
+    let scan = Task { await engine.start(["-p", "awg31"]) }
+    try await until { engine.scan.rows.count == 3 }
+    engine.stop()
+    await scan.value
+    let legacy = Engine(dir: directory, executable: binary)
+    let conf = String(decoding: try legacy.config(legacy.scan.rows[0]), as: UTF8.self)
+    precondition(conf.contains("ContentPaddingAddition = 0") && !conf.contains("RandomTrailers"))
+    try await checkProxy(legacy, padding: "0", trailers: false)
+    // Older GUIs could save this same partial result with either core 0.17 or 0.18.
+    legacy.scan.options = ["-p", "awg31"]
+    let argsFile = directory.appendingPathComponent("proxy-args")
+    try FileManager.default.removeItem(at: argsFile)
+    await legacy.connect(legacy.scan.rows[0])
+    let rescan = tr("В результате не сохранены параметры AmneziaWG 3.1. Повторите сканирование.")
+    precondition(legacy.error == rescan && !FileManager.default.fileExists(atPath: argsFile.path))
+    do {
+      _ = try legacy.config(legacy.scan.rows[0])
+      preconditionFailure("Exported guessed AWG 3.1 settings")
+    } catch { precondition(error.localizedDescription == rescan) }
+    legacy.scan.nativeProfile =
+      "[Interface]\nContentPaddingAddition = 16-128\nRandomTrailers = on\n[Peer]\nEndpoint = 192.0.2.3:2408\n"
+    try await checkProxy(legacy, padding: "16-128", trailers: true)
+    print("PASS AWG 3.1 scan defaults, explicit overrides, partial export and saved SOCKS settings")
+  }
+
   @MainActor static func main() async throws {
     if let command = CommandLine.arguments.dropFirst().first {
       fixture(command)
@@ -107,6 +173,7 @@ import Foundation
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let engine = Engine(dir: directory, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+    try await checkAWG31Settings(in: directory.appendingPathComponent("awg31"))
     try await checkPathConflicts(
       in: directory.appendingPathComponent("collisions", isDirectory: true))
     try Data("{}".utf8).write(to: engine.account)
@@ -164,7 +231,10 @@ import Foundation
     for outer in [nil, "awg"] as [String?] {
       engine.scan.proto = "awg31"
       engine.scan.options =
-        ["-through", "192.0.2.4:2408", "-inner-proto", "awg31"] + (outer.map { ["-p", $0] } ?? [])
+        [
+          "-through", "192.0.2.4:2408", "-inner-proto", "awg31", "-padding=0",
+          "-random-trailers=false",
+        ] + (outer.map { ["-p", $0] } ?? [])
       let nested = Task { await engine.connect(first) }
       try await until { engine.ready }
       let argv = try JSONDecoder().decode([String].self, from: Data(contentsOf: argsFile))

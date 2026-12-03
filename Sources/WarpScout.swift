@@ -99,8 +99,11 @@ private struct Workspace: View {
   @PreviewState private var updateNote = ""
   @PreviewState private var coreTask: Task<Void, Never>?
   @PreviewState private var coreStatus = ""
+  @PreviewState private var coreLaunchIssue: CoreLaunchIssue?
+  @PreviewState private var coreRepair: CoreRepairOffer?
+  private var coreNeedsAttention: Bool { coreLaunchIssue != nil || coreRepair != nil }
   @PreviewState private var choosingCore = false
-  @PreviewState private var validatingCore = false
+  @PreviewState private var selectionTask: Task<Void, Never>?
   @PreviewState private var pathError = ""
   @PreviewState private var checkingApp = false
   @PreviewState private var page = Page?.some(.scanner)
@@ -162,19 +165,31 @@ private struct Workspace: View {
             page = .settings
           } label: {
             HStack(spacing: 9) {
-              Image(
-                systemName: version.isEmpty ? "exclamationmark.circle" : "checkmark.circle.fill"
-              ).foregroundStyle(version.isEmpty ? Color.secondary : .green)
+              if coreNeedsAttention {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+              } else {
+                Image(
+                  systemName: version.isEmpty ? "exclamationmark.circle" : "checkmark.circle.fill"
+                ).foregroundStyle(version.isEmpty ? Color.secondary : .green)
+              }
               VStack(alignment: .leading, spacing: 2) {
-                Text(version.isEmpty ? tr("Ядро недоступно") : tr("Ядро готово")).font(
-                  .callout.weight(.medium))
-                Text(version.isEmpty ? coreStatus : "warpscout " + version).font(.caption)
+                Text(
+                  coreNeedsAttention
+                    ? tr("Требуются действия")
+                    : tr(version.isEmpty ? "Ядро недоступно" : "Ядро готово")
+                )
+                .font(.callout.weight(.medium))
+                Text(coreNeedsAttention || version.isEmpty ? coreMessage : "warpscout " + version)
+                  .font(.caption)
                   .foregroundStyle(.secondary)
               }
               Spacer()
             }
             .padding(14)
             .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 13))
+            .background(
+              coreNeedsAttention ? Color.orange.opacity(0.15) : .clear, in: .rect(cornerRadius: 13)
+            )
             .contentShape(Rectangle())
           }.buttonStyle(.plain).help(tr("Открыть настройки ядра"))
         }.padding(12)
@@ -192,7 +207,7 @@ private struct Workspace: View {
         if version.isEmpty && page != .settings {
           HStack {
             if coreTask != nil { ProgressView().controlSize(.small) }
-            Text(coreStatus.isEmpty ? tr("Для поиска требуется ядро warpscout.") : coreStatus)
+            Text(coreMessage.isEmpty ? tr("Для поиска требуется ядро warpscout.") : coreMessage)
             Spacer()
             Button(tr("Настройки")) { page = .settings }
           }.padding(.horizontal, 20).padding(.vertical, 8)
@@ -241,7 +256,8 @@ private struct Workspace: View {
       {
         history = cached
       }
-      if engine.needsCoreDownload { checkCore() } else { await refreshVersion() }
+      if !engine.needsCoreDownload { await refreshVersion() }
+      if engine.hasPendingCore || engine.needsCoreDownload { checkCore(onLaunch: true) }
       if autoUpdate { await checkHistory(silent: true) }
     }
     .alert(
@@ -263,19 +279,22 @@ private struct Workspace: View {
             let panel = NSOpenPanel()
             if panel.runModal() == .OK, let url = panel.url { corePath = url.path }
           }
-        }
+        }.disabled(selectionTask != nil)
         if !pathError.isEmpty { Text(pathError).foregroundStyle(.red) }
         HStack {
           Button(tr("Использовать загруженное ядро")) {
             corePath =
               engine.managed.path
-          }
+          }.disabled(selectionTask != nil)
           Spacer()
-          Button(tr("Отмена")) { choosingCore = false }.keyboardShortcut(.cancelAction)
-          Button(tr("Применить")) { saveSelectedCore() }.keyboardShortcut(.defaultAction)
+          Button(tr("Отмена")) {
+            selectionTask?.cancel()
+            choosingCore = false
+          }.keyboardShortcut(.cancelAction)
+          Button(tr("Применить")) { saveSelectedCore() }.keyboardShortcut(.defaultAction).disabled(
+            selectionTask != nil)
         }
-      }.padding(20).frame(minWidth: 560).disabled(validatingCore).interactiveDismissDisabled(
-        validatingCore)
+      }.padding(20).frame(minWidth: 560).interactiveDismissDisabled(selectionTask != nil)
     }
     .confirmationDialog(tr("Пересоздать ключ устройства?"), isPresented: $confirmRegister) {
       Button(tr("Пересоздать"), role: .destructive) { Task { await engine.renew() } }
@@ -294,15 +313,26 @@ private struct Workspace: View {
       }
     }
   }
+  private var coreMessage: String {
+    guard coreTask == nil else { return coreStatus }
+    return coreLaunchIssue?.localizedDescription ?? coreRepair?.localizedDescription ?? coreStatus
+  }
+
   private func refreshVersion() async {
     let candidate = engine.binary
     corePath = candidate.path
     do {
       let current = try await coreVersion(candidate)
-      if engine.binary == candidate { version = current }
+      if engine.binary == candidate {
+        version = current
+        coreLaunchIssue = nil
+        coreRepair = nil
+      }
     } catch {
       guard engine.binary == candidate else { return }
-      engine.error = error.localizedDescription
+      if error is CancellationError { return }
+      coreLaunchIssue = error as? CoreLaunchIssue
+      if !coreNeedsAttention { engine.error = error.localizedDescription }
       version = ""
     }
   }
@@ -393,7 +423,7 @@ private struct Workspace: View {
             else { throw Failure(tr("Некорректный диапазон: ") + k) }
             args += ["-" + k, v]
           }
-          if trailers { args.append("-random-trailers") }
+          args.append("-random-trailers=\(trailers)")
           if cookies { args.append("-disable-cookies") }
         }
       }
@@ -444,33 +474,50 @@ private struct Workspace: View {
       settingLabel(name, description)
     }
   }
+  private var allServersButton: some View {
+    Button(tr("Все серверы")) { page = .servers }.buttonStyle(.bordered)
+  }
+
+  private var scanButtonTitle: String {
+    if engine.scanning { return tr("Остановить") }
+    if engine.scan.date != nil || !engine.scan.rows.isEmpty { return tr("Сканировать снова") }
+    return tr("Найти серверы")
+  }
+
+  private var scannerHeader: some View {
+    HStack(spacing: 15) {
+      Image(systemName: Page.scanner.symbol)
+        .font(.system(size: 26, weight: .medium))
+        .foregroundStyle(.blue)
+        .frame(width: 52, height: 52)
+        .background(.blue.opacity(0.1), in: .rect(cornerRadius: 14))
+      VStack(alignment: .leading, spacing: 5) {
+        Text(tr("Поиск серверов WARP")).font(.title2.weight(.semibold))
+        Text(([protocolName] + scanFeatures.map(\.label)).joined(separator: " · "))
+          .foregroundStyle(.secondary).font(.callout).lineLimit(2).fixedSize(
+            horizontal: false, vertical: true)
+      }
+      Spacer()
+      if !engine.scan.rows.isEmpty { allServersButton }
+      Button(
+        scanButtonTitle,
+        systemImage: engine.scanning ? "stop.fill" : "play.fill"
+      ) { launch(false) }.disabled(
+        version.isEmpty || engine.updating || (engine.busy && !engine.scanning)
+      )
+      #if SCANNER_BUTTON_TEST
+        .buttonStyle(ScannerButtonProbe(ready: !version.isEmpty))
+      #else
+        .buttonStyle(.glassProminent)
+      #endif
+    }
+    .padding(14)
+    .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 12))
+    .padding(.horizontal, 20).padding(.vertical, 8)
+  }
+
   private var scanner: some View {
     Form {
-      Section {
-        HStack(spacing: 15) {
-          Image(systemName: Page.scanner.symbol)
-            .font(.system(size: 26, weight: .medium))
-            .foregroundStyle(.blue)
-            .frame(width: 52, height: 52)
-            .background(.blue.opacity(0.1), in: .rect(cornerRadius: 14))
-          VStack(alignment: .leading, spacing: 5) {
-            Text(tr("Поиск серверов WARP")).font(.title2.weight(.semibold))
-            Text(([protocolName] + scanFeatures.map(\.label)).joined(separator: " · "))
-              .foregroundStyle(.secondary).font(.callout).lineLimit(nil).fixedSize(
-                horizontal: false, vertical: true)
-          }
-          Spacer()
-          Button(
-            engine.scanning ? tr("Остановить") : tr("Найти серверы"),
-            systemImage: engine.scanning ? "stop.fill" : "play.fill"
-          ) { launch(false) }.disabled(
-            version.isEmpty || engine.updating || (engine.busy && !engine.scanning)
-          )
-          .buttonStyle(.glassProminent)
-        }
-        .padding(.vertical, 12)
-      }
-
       scanFeedback(isExpanded: $scannerLogExpanded)
       bestServer
       updateBanner
@@ -489,7 +536,9 @@ private struct Workspace: View {
         if protocolName == "AmneziaWG 3.1" {
           Section(tr("Параметры AmneziaWG 3.1")) {
             parameter(
-              "-padding", "Сколько случайных байтов добавлять в каждый пакет данных.", $padding,
+              "-padding",
+              "Число случайных байтов в пакете. Оставьте поле пустым для значения ядра или введите 0, чтобы отключить дополнение.",
+              $padding,
               "16-128")
             Toggle(isOn: $trailers) {
               settingLabel(
@@ -566,6 +615,7 @@ private struct Workspace: View {
     .formStyle(.grouped)
     .disclosureGroupStyle(RowDisclosureStyle())
     .toggleStyle(.switch)
+    .safeAreaInset(edge: .top, spacing: 0) { scannerHeader.background(.bar) }
   }
 
   @ViewBuilder private var updateBanner: some View {
@@ -601,7 +651,7 @@ private struct Workspace: View {
               systemImage: engine.isActiveProxy(ep) ? "stop.circle.fill" : "power"
             ) { Task { await engine.connect(ep) } }.disabled(version.isEmpty || engine.updating)
             Spacer()
-            Button(tr("Все серверы")) { page = .servers }
+            allServersButton
           }
         }
         .padding(.vertical, 8)
@@ -753,40 +803,96 @@ private struct Workspace: View {
   private func saveSelectedCore() {
     let path = (corePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
       .expandingTildeInPath
-    guard !validatingCore else { return }
-    validatingCore = true
-    Task {
-      defer { validatingCore = false }
+    guard selectionTask == nil else { return }
+    selectionTask = Task {
+      defer { selectionTask = nil }
       do {
         version = try await engine.selectCore(path)
         corePath = engine.binary.path
         choosingCore = false
         coreStatus = ""
-      } catch { pathError = error.localizedDescription }
+        coreLaunchIssue = nil
+        coreRepair = nil
+      } catch let offer as CoreRepairOffer {
+        guard !Task.isCancelled else { return }
+        choosingCore = false
+        corePath = engine.binary.path
+        showCoreRepair(offer)
+      } catch {
+        guard !Task.isCancelled else { return }
+        if error is ChangedCore { coreRepair = nil }
+        pathError = error.localizedDescription
+      }
     }
   }
-  private func checkCore() {
+  private func showCoreRepair(_ offer: CoreRepairOffer) {
+    coreRepair = offer
+    if engine.binary == engine.managed { version = "" }
+    coreLaunchIssue = offer.cause as? CoreLaunchIssue
+    coreStatus = ""
+  }
+  private func checkCore(
+    checkLatest: Bool = false, onLaunch: Bool = false, repair: CoreRepairOffer? = nil
+  ) {
     guard coreTask == nil else { return }
-    coreStatus = tr("Проверяем релизы…")
+    if checkLatest { coreRepair = nil }
+    coreStatus =
+      coreNeedsAttention && !checkLatest ? tr("Проверяем версию ядра…") : tr("Проверяем релизы…")
     coreTask = Task {
       defer { coreTask = nil }
-      do {
-        try await engine.updateCore(currentVersion: version) { coreStatus = $0 }
+      if repair == nil && !checkLatest && coreNeedsAttention && !engine.hasPendingCore
+        && !engine.needsCoreDownload
+      {
         await refreshVersion()
+        coreStatus = ""
+        return
+      }
+      do {
+        try await engine.updateCore(checkLatest: checkLatest, onLaunch: onLaunch, repair: repair) {
+          coreStatus = $0
+        }
+        await refreshVersion()
+      } catch let offer as CoreRepairOffer {
+        showCoreRepair(offer)
+      } catch let issue as CoreLaunchIssue {
+        coreStatus = ""
+        coreLaunchIssue = issue
       } catch {
+        if error is ChangedCore { coreRepair = nil }
+        if !checkLatest && !Task.isCancelled && !engine.hasPendingCore { coreLaunchIssue = nil }
         coreStatus = Task.isCancelled ? tr("Проверка отменена") : tr("Ошибка обновления")
         if !Task.isCancelled { engine.error = error.localizedDescription }
       }
     }
   }
+  private var corePermissionHelp: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(
+        tr(
+          "Если macOS не удалось проверить warpscout, закройте предупреждение. В разделе «Безопасность» рядом с warpscout нажмите «Всё равно открыть» и подтвердите запуск. Затем вернитесь сюда и нажмите «Проверить запуск»."
+        )
+      )
+      .fixedSize(horizontal: false, vertical: true)
+      Link(
+        tr("Открыть «Конфиденциальность и безопасность»"),
+        destination: URL(
+          string:
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security")!
+      )
+    }
+  }
+
   private var settings: some View {
-    Form {
+    let canRetryCore =
+      engine.hasPendingCore
+      || (coreNeedsAttention && (coreRepair == nil || engine.binary == engine.managed))
+    return Form {
       Section(tr("Ядро сканера")) {
         HStack(spacing: 12) {
           Image(systemName: "cpu").font(.title).foregroundStyle(.secondary)
           VStack(alignment: .leading, spacing: 3) {
             Text(version.isEmpty ? "warpscout" : "warpscout " + version).font(.headline)
-            Text(coreStatus.isEmpty ? tr("Готово к проверке обновлений") : coreStatus)
+            Text(coreMessage.isEmpty ? tr("Готово к проверке обновлений") : coreMessage)
               .font(.callout).foregroundStyle(.secondary)
           }
           Spacer()
@@ -794,12 +900,44 @@ private struct Workspace: View {
             ProgressView().controlSize(.small)
             Button(tr("Отмена")) { coreTask?.cancel() }
           } else {
-            Button(version.isEmpty ? tr("Загрузить ядро") : tr("Проверить обновления")) {
-              checkCore()
+            Button(
+              canRetryCore
+                ? tr("Проверить запуск")
+                : tr(
+                  version.isEmpty && coreRepair == nil ? "Загрузить ядро" : "Проверить обновления")
+            ) {
+              checkCore(checkLatest: !canRetryCore)
             }
             .disabled(engine.busy || !engine.proxy.isEmpty || engine.updating)
           }
         }.padding(.vertical, 4)
+        if let coreRepair {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(
+              tr(
+                "Версия установленного ядра неизвестна. Можно заменить штатную копию проверенным релизом и использовать её для сканирования."
+              )
+            )
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Button(tr("Заменить ядро версией") + " " + coreRepair.version) {
+              checkCore(repair: coreRepair)
+            }
+            .disabled(coreTask != nil || engine.busy || !engine.proxy.isEmpty || engine.updating)
+          }
+        }
+        if let coreLaunchIssue {
+          if coreLaunchIssue == .permissionDenied {
+            corePermissionHelp
+          } else if coreLaunchIssue == .signal(SIGKILL) {
+            DisclosureGroup(tr("macOS показала предупреждение безопасности?")) {
+              corePermissionHelp
+            }
+          }
+        }
+        if canRetryCore {
+          Button(tr("Проверить обновления")) { checkCore(checkLatest: true) }
+            .disabled(coreTask != nil || engine.busy || !engine.proxy.isEmpty || engine.updating)
+        }
         LabeledContent(tr("Исполняемый файл ядра")) {
           HStack {
             Text((engine.binary.path as NSString).abbreviatingWithTildeInPath)

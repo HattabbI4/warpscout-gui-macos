@@ -129,6 +129,17 @@ struct ScanArguments {
   func enabled(_ name: String) -> Bool {
     ["1", "t", "true"].contains(values[name]?.lowercased() ?? "")
   }
+  var usesAWG31: Bool {
+    self["proto"] == "awg31" || (!(self["through"] ?? "").isEmpty && self["inner-proto"] == "awg31")
+  }
+  func requireAWG31Settings(for scan: Scan) throws {
+    if usesAWG31 || scan.proto == "awg31", scan.nativeProfile == nil,
+      self["padding"] == nil || self["random-trailers"] == nil
+    {
+      throw Failure(
+        tr("В результате не сохранены параметры AmneziaWG 3.1. Повторите сканирование."))
+    }
+  }
   func endpointFilter() -> (Endpoint) -> Bool {
     func codes(_ key: String) -> Set<String> {
       Set(
@@ -323,6 +334,25 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
       used.append((label, url))
     }
   }
+  private func awg31Defaults(for options: ScanArguments) async throws -> [String] {
+    let missing = ["padding", "random-trailers"].filter { options[$0] == nil }
+    guard options.usesAWG31, !missing.isEmpty else { return [] }
+    // The core prints its effective defaults in scan -h, including for custom builds.
+    var defaults = [String]()
+    try await run(["scan", "-h"]) { line in
+      guard let flag = line.split(whereSeparator: \.isWhitespace).first,
+        missing.contains(where: { flag == "-" + $0 })
+      else { return }
+      if let suffix = line.range(of: " (default ", options: .backwards), line.hasSuffix(")") {
+        defaults.append(flag + "=" + line[suffix.upperBound...].dropLast())
+      } else {
+        // The 0.17 help lists both flags without a default when they are off.
+        defaults.append(flag + (flag == "-padding" ? "=0" : "=false"))
+      }
+    }
+    return defaults
+  }
+
   func start(_ input: [String]) async {
     guard !busy && !updating else { return }
     busy = true
@@ -356,9 +386,11 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
         try await register(path)
       }
       if cancelled { throw CancellationError() }
+      let defaults = try await awg31Defaults(for: options)
+      if cancelled { throw CancellationError() }
       let previous = scan
       var completed = false
-      scan = Scan(proto: options["proto"] ?? "wg", account: path.path, options: args)
+      scan = Scan(proto: options["proto"] ?? "wg", account: path.path, options: defaults + args)
       defer {
         if !completed {
           if cancelled && !scan.rows.isEmpty {
@@ -481,6 +513,7 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
   }
   private func target(_ ep: Endpoint) throws -> ProxyTarget {
     let opts = ScanArguments(scan.options)
+    try opts.requireAWG31Settings(for: scan)
     let outerProtocol = opts["proto"] ?? ((opts["through"] ?? "").isEmpty ? scan.proto : "wg")
     var arguments = [
       "socks", "-l", "127.0.0.1", "-P", "1080", "-e", ep.id, "-p", outerProtocol,
@@ -492,6 +525,18 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
         "jmin", "jmax", "i1", "gen-i1", "i1-sni",
       ] + fields.keys.sorted()
     var resolved: [String: String] = [:]
+    var trailers = opts["random-trailers"]
+    if opts.usesAWG31 || outerProtocol == "awg31" {
+      // Older results only recorded explicit flags. Their native profile can recover the rest.
+      let profile = scan.nativeProfile?.components(separatedBy: "\n") ?? []
+      if opts["padding"] == nil {
+        let prefix = "ContentPaddingAddition = "
+        resolved["padding"] =
+          profile.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } ?? "0"
+      }
+      if trailers == nil { trailers = String(profile.contains("RandomTrailers = on")) }
+    }
+    if let trailers { arguments.append("-random-trailers=" + trailers) }
     if opts.requiresProfile, let profile = scan.nativeProfile {
       for (key, name) in [("jc", "Jc"), ("jmin", "Jmin"), ("jmax", "Jmax"), ("i1", "I1")] {
         let prefix = name + " = "
@@ -512,7 +557,7 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
     for key in extra {
       if let value = resolved[key] ?? opts[key] { arguments += ["-" + key, value] }
     }
-    for key in ["random-trailers", "disable-cookies", "gen-junk"] where opts.enabled(key) {
+    for key in ["disable-cookies", "gen-junk"] where opts.enabled(key) {
       if key != "gen-junk" || resolved["jc"] == nil { arguments.append("-" + key) }
     }
     return ProxyTarget(id: ep.id, arguments: arguments)
@@ -574,6 +619,7 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
     guard let priv = obj?["private_key"] as? String, let pub = obj?["peer_public_key"] as? String
     else { throw Failure("Нет ключей WARP") }
     let options = ScanArguments(scan.options)
+    try options.requireAWG31Settings(for: scan)
     if let profile = scan.nativeProfile {
       var lines = profile.components(separatedBy: "\n")
       let peers = lines.indices.filter { lines[$0].hasPrefix("Endpoint = ") }

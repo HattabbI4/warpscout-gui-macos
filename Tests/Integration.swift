@@ -8,7 +8,7 @@ import Foundation
     let dir = URL(fileURLWithPath: args[2], isDirectory: true)
     let e = Engine(
       dir: dir, executable: args[1] == "--download" ? nil : URL(fileURLWithPath: args[1]))
-    if e.needsCoreDownload { try await e.updateCore(currentVersion: "") { print($0) } }
+    if e.needsCoreDownload { try await e.updateCore { print($0) } }
     let core = e.binary
     let words = try splitArgs("scan -a 'folder with spaces/account' -padding=5-9")
     precondition(words == ["scan", "-a", "folder with spaces/account", "-padding=5-9"])

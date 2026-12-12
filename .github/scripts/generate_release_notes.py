@@ -7,6 +7,8 @@ import argparse
 import http.client
 import json
 import os
+from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
@@ -387,10 +389,12 @@ def get_gh_footer(repo: str, tag: str, prev_tag: str) -> str:
 
 def build_downloads_section(tag: str, server_url: str, repo: str) -> str:
     base = f"{server_url.rstrip('/')}/{repo}/releases/download/{tag}"
+    with (Path(__file__).resolve().parents[2] / "Resources/Info.plist").open("rb") as info:
+        minimum = plistlib.load(info)["LSMinimumSystemVersion"].removesuffix(".0")
     return (
         "## Скачать / Download\n\n"
-        f"- [Apple Silicon (arm64)]({base}/WarpScout-macOS-arm64.zip) · macOS 26+\n"
-        f"- [Intel (x86_64)]({base}/WarpScout-macOS-x86_64.zip) · macOS 26+"
+        f"- [Apple Silicon (arm64)]({base}/WarpScout-macOS-arm64.zip) · macOS {minimum}+\n"
+        f"- [Intel (x86_64)]({base}/WarpScout-macOS-x86_64.zip) · macOS {minimum}+"
     )
 
 

@@ -2,6 +2,7 @@
 # Requires a GUI session and an already signed release ZIP. Only the temporary host is replaced.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+min_macos=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 app="$work/UpdateTest.app"
@@ -24,6 +25,8 @@ for arch in arm64 x86_64; do
     bin="$unpacked/WarpScout.app/Contents/MacOS"
     test "$(find "$bin" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 1
     test "$(lipo -archs "$bin/WarpScout")" = "$arch"
+    test "$(plutil -extract LSMinimumSystemVersion raw "$bin/../Info.plist")" = "$min_macos"
+    test "$(xcrun vtool -show-build "$bin/WarpScout" | awk '$1 == "minos" {print $2}')" = "$min_macos"
     codesign --verify --deep --strict "$unpacked/WarpScout.app"
     test -s "$zip.sig"
 done
@@ -40,7 +43,7 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
 /usr/libexec/PlistBuddy -c 'Set CFBundleShortVersionString 0.0.0' "$app/Contents/Info.plist"
 cp Resources/UpdatePublicKey "$app/Contents/Resources/"
-swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/warpscout-swift-cache" -target "$(uname -m)-apple-macosx26.0" Sources/Core.swift Sources/Updates.swift Tests/DistributionUpdate.swift -o "$work/distribution-test"
+swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/warpscout-swift-cache" -target "$(uname -m)-apple-macosx${min_macos}" Sources/Core.swift Sources/Updates.swift Tests/DistributionUpdate.swift -o "$work/distribution-test"
 cp "$work/distribution-test" "$app/Contents/MacOS/WarpScout"
 codesign -fs - "$app"
 CFFIXED_USER_HOME="$work/test-home" "$app/Contents/MacOS/WarpScout" "$work/data" "$PWD/$native_zip" "$version"

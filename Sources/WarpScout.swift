@@ -64,6 +64,16 @@ struct WarpScoutApp: App {
 // Use the property wrapper on Command Line Tools, which lack the SwiftUI macro plugin.
 private typealias PreviewState<Value> = SwiftUI.State<Value>
 
+private extension View {
+  @ViewBuilder func scannerButtonStyle() -> some View {
+    if #available(macOS 26, *) {
+      buttonStyle(.glassProminent)
+    } else {
+      buttonStyle(.borderedProminent)
+    }
+  }
+}
+
 private struct RowDisclosureStyle: DisclosureGroupStyle {
   func makeBody(configuration: Configuration) -> some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -508,7 +518,7 @@ private struct Workspace: View {
       #if SCANNER_BUTTON_TEST
         .buttonStyle(ScannerButtonProbe(ready: !version.isEmpty))
       #else
-        .buttonStyle(.glassProminent)
+        .scannerButtonStyle()
       #endif
     }
     .padding(14)
@@ -667,7 +677,7 @@ private struct Workspace: View {
         Text(verbatim: Array(repeating: "0", count: 10).joined(separator: "\n"))
           .fixedSize().hidden().accessibilityHidden(true).frame(maxWidth: .infinity)
           .overlay {
-            ScrollView(.vertical) {
+            let log = ScrollView(.vertical) {
               Text(
                 verbatim: engine.log.isEmpty
                   ? tr("Здесь появится вывод сканера.")
@@ -675,8 +685,13 @@ private struct Workspace: View {
               )
               .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
               .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(
-              .top, for: .alignment)
+            }
+            if #available(macOS 15, *) {
+              log.defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.top, for: .alignment)
+            } else {
+              log.defaultScrollAnchor(.bottom)
+            }
           }
           .font(.system(.callout, design: .monospaced))
           .padding(8).background(.background, in: .rect(cornerRadius: 6))
@@ -716,7 +731,7 @@ private struct Workspace: View {
         ) { launch(true) }.disabled(
           version.isEmpty || engine.updating || (engine.busy && !engine.scanning)
         )
-        .buttonStyle(.glassProminent)
+        .scannerButtonStyle()
       }
       Text(
         tr(

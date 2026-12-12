@@ -7,7 +7,7 @@
   <a href="https://github.com/HattabbI4/warpscout-gui-macos/releases/latest"><img src="https://img.shields.io/github/v/release/HattabbI4/warpscout-gui-macos?style=flat-square" alt="Release"></a>
   <a href="https://github.com/HattabbI4/warpscout-gui-macos/releases"><img src="https://img.shields.io/github/downloads/HattabbI4/warpscout-gui-macos/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/HattabbI4/warpscout-gui-macos/actions/workflows/release.yaml"><img src="https://img.shields.io/github/actions/workflow/status/HattabbI4/warpscout-gui-macos/release.yaml?style=flat-square&amp;label=CI" alt="CI"></a>
-  <a href="#installation"><img src="https://img.shields.io/badge/macOS-26%2B-555555?style=flat-square" alt="macOS 26+"></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/macOS-14%2B-555555?style=flat-square" alt="macOS 14+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT"></a>
 </p>
 <p><a href="README.md">Русский</a> · <strong>English</strong></p>
@@ -18,7 +18,7 @@
 
 ## Installation
 
-1. Download the ZIP for your Mac: **[Apple Silicon](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-arm64.zip)** or **[Intel](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-x86_64.zip)**. Requires macOS 26 or later. Check your chip or processor under  → About This Mac.
+1. Download the ZIP for your Mac: **[Apple Silicon](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-arm64.zip)** or **[Intel](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-x86_64.zip)**. WarpScout 0.4.0 and later require macOS 14 Sonoma or later. Check your chip or processor under  → About This Mac.
 2. Unzip it, drag **WarpScout.app** into Applications and open it from there.
 3. If macOS cannot verify the developer, open **Первый запуск — Start Here.html** next to the app and select **English**. It links to the relevant System Settings pane and [Apple’s first-launch instructions](https://support.apple.com/en-us/102445). This build is ad-hoc signed and has not been notarized by Apple.
 

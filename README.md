@@ -7,7 +7,7 @@
   <a href="https://github.com/HattabbI4/warpscout-gui-macos/releases/latest"><img src="https://img.shields.io/github/v/release/HattabbI4/warpscout-gui-macos?style=flat-square" alt="Release"></a>
   <a href="https://github.com/HattabbI4/warpscout-gui-macos/releases"><img src="https://img.shields.io/github/downloads/HattabbI4/warpscout-gui-macos/total?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/HattabbI4/warpscout-gui-macos/actions/workflows/release.yaml"><img src="https://img.shields.io/github/actions/workflow/status/HattabbI4/warpscout-gui-macos/release.yaml?style=flat-square&amp;label=CI" alt="CI"></a>
-  <a href="#установка"><img src="https://img.shields.io/badge/macOS-26%2B-555555?style=flat-square" alt="macOS 26+"></a>
+  <a href="#установка"><img src="https://img.shields.io/badge/macOS-14%2B-555555?style=flat-square" alt="macOS 14+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT"></a>
 </p>
 <p><strong>Русский</strong> · <a href="README_EN.md">English</a></p>
@@ -18,7 +18,7 @@
 
 ## Установка
 
-1. Скачайте ZIP для своего Mac: **[Apple Silicon](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-arm64.zip)** или **[Intel](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-x86_64.zip)**. Требуется macOS 26 или новее. Тип процессора указан в меню  → «Об этом Mac».
+1. Скачайте ZIP для своего Mac: **[Apple Silicon](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-arm64.zip)** или **[Intel](https://github.com/HattabbI4/warpscout-gui-macos/releases/latest/download/WarpScout-macOS-x86_64.zip)**. Начиная с WarpScout 0.4.0 требуется macOS 14 Sonoma или новее. Тип процессора указан в меню  → «Об этом Mac».
 2. Распакуйте ZIP, перенесите **WarpScout.app** в «Программы» и откройте его оттуда.
 3. Если macOS не может проверить разработчика, откройте **Первый запуск — Start Here.html** рядом с приложением. Там есть ссылка на нужный раздел системных настроек и [инструкция Apple](https://support.apple.com/ru-ru/102445). Сборка имеет локальную подпись ad-hoc и не прошла нотарификацию Apple.
 

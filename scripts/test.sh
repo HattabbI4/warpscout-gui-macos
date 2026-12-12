@@ -2,6 +2,7 @@
 # CI and local contributors use an isolated signing key and never touch the release ZIP.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+min_macos=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/source"
@@ -13,7 +14,7 @@ swift -module-cache-path "$cache" tools/release-sign.swift init "$work/ci.key" R
 WARPSCOUT_SIGNING_KEY="$work/ci.key" ./scripts/build.sh
 
 compile() {
-    swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" -module-cache-path "$cache" "$@"
+    swiftc -parse-as-library -target "$(uname -m)-apple-macosx${min_macos}" -module-cache-path "$cache" "$@"
 }
 compile Sources/Core.swift Tests/ScanActions.swift -o "$work/scan-tests"
 "$work/scan-tests"

@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+min_macos=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 mkdir -p dist
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -9,7 +10,7 @@ for arch in arm64 x86_64; do
     release="$work/$arch"
     app="$release/WarpScout.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    swiftc -O -swift-version 5 -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/warpscout-swift-cache" -target "$arch-apple-macosx26.0" Sources/*.swift -o "$app/Contents/MacOS/WarpScout"
+    swiftc -O -swift-version 5 -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/warpscout-swift-cache" -target "$arch-apple-macosx${min_macos}" Sources/*.swift -o "$app/Contents/MacOS/WarpScout"
     test "$(lipo -archs "$app/Contents/MacOS/WarpScout")" = "$arch"
     cp Resources/Info.plist "$app/Contents/"
     cp -R Resources/FirstLaunch.html Resources/UpdatePublicKey Resources/GitHubMark.png Resources/WarpScout.icns Resources/*.lproj Resources/GUI-LICENSE "$app/Contents/Resources/"

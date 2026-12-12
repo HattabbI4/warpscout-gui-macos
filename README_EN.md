@@ -31,7 +31,8 @@ Subsequent launches use the installed copy. The core registers a WARP device on 
 
 - **Scanner.** Test AmneziaWG, AmneziaWG 3.1, WireGuard, MASQUE (QUIC) and MASQUE H2 (TCP). Filter edge nodes, measure tunnel latency and packet loss, scan whole subnets and test download speed.
 - **Advanced scanner.** Enter `warpscout scan` arguments and follow progress in the live log. AWG 3.1 supports padding and handshake settings.
-- **Servers.** Results appear as the scan runs. Click an address to copy it, export a `.conf` or `.json` profile, or start a local SOCKS5 proxy at `127.0.0.1:1080`. The menu bar provides proxy controls.
+- **Servers.** Results appear as the scan runs. Click an address to copy it, or start a local SOCKS5 proxy for that endpoint at `127.0.0.1:1080`. Proxy controls are also available in the menu bar.
+- **Export.** Choose **Save configuration** for the server you want. The menu offers a native profile and compatible JSON formats for the selected address and port. Xray exports contain an array for `outbounds` (AWG and AWG 3.1 require 3x-ui, MASQUE requires Xray-core 26.10.21+). For sing-box, the file contains an array of WireGuard `endpoints`.
 - **Settings.** Select or update the core, register a device or regenerate its key, and switch between Russian and English.
 
 ## Screenshots

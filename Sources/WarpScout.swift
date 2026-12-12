@@ -628,9 +628,7 @@ private struct Workspace: View {
     }
   }
   @ViewBuilder private var bestServer: some View {
-    if let ep = engine.scan.rows.first(where: { $0.id == engine.scan.best })
-      ?? engine.scan.rows.first
-    {
+    if let ep = engine.scan.rows.first(where: { $0.id == engine.scan.best }) {
       Section(tr("Последний результат")) {
         VStack(alignment: .leading, spacing: 11) {
           HStack {
@@ -643,9 +641,7 @@ private struct Workspace: View {
             Text(ep.id).monospaced().foregroundStyle(.secondary)
           }
           HStack {
-            Button(tr("Сохранить конфиг"), systemImage: "arrow.down.to.line") {
-              engine.export(ep)
-            }
+            exportMenu(ep)
             Button(
               engine.isActiveProxy(ep) ? tr("Остановить") : tr("Включить SOCKS5"),
               systemImage: engine.isActiveProxy(ep) ? "stop.circle.fill" : "power"
@@ -686,6 +682,22 @@ private struct Workspace: View {
           .padding(8).background(.background, in: .rect(cornerRadius: 6))
       }
     }
+  }
+
+  private func exportMenu(_ ep: Endpoint) -> some View {
+    Menu {
+      Button(tr("Нативный профиль")) { engine.export(ep, format: "native") }
+      ForEach(engine.clientFormats, id: \.self) { format in
+        let proto = ScanArguments(engine.scan.options)["proto"] ?? engine.scan.proto
+        let xray =
+          proto.hasPrefix("awg")
+          ? "Xray (3x-ui)" : proto.hasPrefix("masque") ? "Xray (26.10.21+)" : "Xray"
+        Button(format == "xray" ? xray : "sing-box") { engine.export(ep, format: format) }
+      }
+    } label: {
+      Label(tr("Сохранить конфиг"), systemImage: "arrow.down.to.line")
+    }
+    .help(tr("Сохранить конфиг"))
   }
 
   private var advanced: some View {
@@ -775,7 +787,7 @@ private struct Workspace: View {
           .width(55)
         TableColumn(tr("Действия")) { ep in
           HStack {
-            Button(tr("Сохранить конфиг"), systemImage: "arrow.down.to.line") { engine.export(ep) }
+            exportMenu(ep)
             Button(
               engine.isActiveProxy(ep) ? tr("Остановить") : tr("Включить SOCKS5"),
               systemImage: engine.isActiveProxy(ep) ? "stop.circle.fill" : "power"

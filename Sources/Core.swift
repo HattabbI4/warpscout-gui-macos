@@ -11,6 +11,7 @@ struct Endpoint: Codable, Identifiable {
   let node, node_city, node_country, seen_as: String?
   let tun_ping_ms, ping_ms, loss_pct, speed_mbps: Double?
   let torn: Bool?
+  var measured: Bool? = nil
   var id: String { endpoint }
   func configFilename(proto: String) -> String {
     // Include the port as well: a scan can return several endpoints on one IP.
@@ -22,12 +23,26 @@ struct Endpoint: Codable, Identifiable {
   }
   var city: String { node_city ?? seen_as ?? "—" }
   var colo: String { node ?? "—" }
-  var delay: Double { tun_ping_ms ?? ping_ms ?? .infinity }
+  private var hasTunnelPing: Bool { measured ?? (tun_ping_ms != nil) }
+  private var delay: Double { (hasTunnelPing ? tun_ping_ms : ping_ms) ?? 0 }
+  private var shownDelay: Double {
+    // The JSON stream reports whole microseconds. Round those before converting back to ms.
+    guard delay > 0 else { return 0 }
+    return delay < 1 ? ((delay * 1000).rounded() / 10).rounded() / 100 : delay.rounded(.down)
+  }
   func ranksBefore(_ other: Endpoint) -> Bool {
     if (loss_pct ?? 0) != (other.loss_pct ?? 0) { return (loss_pct ?? 0) < (other.loss_pct ?? 0) }
-    return delay < other.delay
+    if shownDelay != other.shownDelay {
+      return shownDelay > 0 && (other.shownDelay == 0 || shownDelay < other.shownDelay)
+    }
+    if hasTunnelPing && other.hasTunnelPing, ping_ms != other.ping_ms {
+      return (ping_ms ?? .infinity) < (other.ping_ms ?? .infinity)
+    }
+    return id < other.id
   }
-  var latency: String { delay.isFinite ? String(format: "%.0f", delay) + " " + tr("мс") : "—" }
+  var latency: String {
+    delay > 0 ? String(format: delay < 1 ? "%.2f" : "%.0f", shownDelay) + " " + tr("мс") : "—"
+  }
 }
 struct Scan: Codable {
   var proto = "awg", account = "", options = [String](), rows = [Endpoint]()
@@ -126,8 +141,31 @@ struct ScanArguments {
     forwarded = output
   }
   subscript(_ name: String) -> String? { values[name] }
+  // Go's integer flags use strconv.ParseInt with base 0.
+  func integer(_ name: String) throws -> Int? {
+    guard let raw = self[name] else { return nil }
+    var digits = raw[...]
+    let negative = digits.first == "-"
+    if negative || digits.first == "+" { digits = digits.dropFirst() }
+    let prefixRadix = ["0x": 16, "0b": 2, "0o": 8][digits.prefix(2).lowercased()]
+    let radix = prefixRadix ?? (digits.first == "0" ? 8 : 10)
+    if prefixRadix != nil {
+      digits = digits.dropFirst(2)
+      if digits.first == "_" { digits = digits.dropFirst() }
+    }
+    guard
+      digits.range(of: #"^[0-9a-fA-F]+(?:_[0-9a-fA-F]+)*\z"#, options: .regularExpression) != nil,
+      let value = Int(
+        (negative ? "-" : "") + digits.replacingOccurrences(of: "_", with: ""), radix: radix)
+    else { throw Failure(tr("Некорректное целое число для параметра") + " -" + name) }
+    return value
+  }
   func enabled(_ name: String) -> Bool {
     ["1", "t", "true"].contains(values[name]?.lowercased() ?? "")
+  }
+  var dnsList: String {
+    if let dns = self["dns"], !dns.isEmpty { return dns }
+    return enabled("ipv6") ? "2606:4700:4700::1111, 2606:4700:4700::1001" : "1.1.1.1, 1.0.0.1"
   }
   var usesAWG31: Bool {
     self["proto"] == "awg31" || (!(self["through"] ?? "").isEmpty && self["inner-proto"] == "awg31")
@@ -367,6 +405,7 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
       if args.first == "scan" { args.removeFirst() }
       let options = ScanArguments(args)
       let accepts = options.endpointFilter()
+      let bySpeed = options["best-by"] == "speed"
       args = options.forwarded
       let path = try scanFileURL(options["account"] ?? account.path, relativeTo: dir)
       var outputs: [(String, URL)] = []
@@ -390,12 +429,13 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
       if cancelled { throw CancellationError() }
       let previous = scan
       var completed = false
-      scan = Scan(proto: options["proto"] ?? "wg", account: path.path, options: defaults + args)
+      scan = Scan(
+        proto: (options["through"] ?? "").isEmpty
+          ? options["proto"] ?? "wg" : options["inner-proto"] ?? "wg", account: path.path,
+        options: defaults + args)
       defer {
         if !completed {
           if cancelled && !scan.rows.isEmpty {
-            scan.rows.sort { $0.ranksBefore($1) }
-            scan.best = scan.rows.first?.id
             scan.date = Date()
             do {
               try persistScan()
@@ -442,13 +482,14 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
             if let ep = e.endpoint {
               scan.rows.removeAll { $0.id == ep.id }
               guard accepts(ep) else {
-                scan.best = scan.rows.first?.id
+                scan.best = bySpeed ? nil : scan.rows.first?.id
                 return
               }
 
-              let index = scan.rows.firstIndex { ep.ranksBefore($0) } ?? scan.rows.endIndex
+              let index =
+                scan.rows.firstIndex { ep.ranksBefore($0) } ?? scan.rows.endIndex
               scan.rows.insert(ep, at: index)
-              scan.best = scan.rows.first?.id
+              scan.best = bySpeed ? nil : scan.rows.first?.id
               append(
                 [ep.endpoint, ep.node, ep.node_city, ep.latency].compactMap { $0 }.joined(
                   separator: " · "))
@@ -660,24 +701,18 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
     }
     var lines = ["[Interface]", "Address = " + address, "PrivateKey = " + priv]
     if !options.enabled("no-dns") {
-      lines.append(
-        "DNS = "
-          + (options["dns"]
-            ?? (ipv6 ? "2606:4700:4700::1111, 2606:4700:4700::1001" : "1.1.1.1, 1.0.0.1")))
+      lines.append("DNS = " + options.dnsList)
     }
-    if let mtu = options["mtu"], mtu != "0" { lines.append("MTU = " + mtu) }
+    if let mtu = try options.integer("mtu"), mtu != 0 { lines.append("MTU = " + String(mtu)) }
     if options.enabled("table-off") { lines.append("Table = off") }
     if scan.proto.hasPrefix("awg") {
-      for (key, name, defaultValue) in [
-        ("jc", "Jc", "6"), ("jmin", "Jmin", "10"), ("jmax", "Jmax", "50"),
-        (
-          "i1", "I1",
-          "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>"
-        ),
-      ] {
-        let value = options[key] ?? defaultValue
-        if key != "i1" || (!value.isEmpty && value != "none") { lines.append(name + " = " + value) }
+      for (key, name, fallback) in [("jc", "Jc", 6), ("jmin", "Jmin", 10), ("jmax", "Jmax", 50)] {
+        lines.append(name + " = " + String(try options.integer(key) ?? fallback))
       }
+      let i1 =
+        options["i1"]
+        ?? "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>"
+      if !i1.isEmpty && i1 != "none" { lines.append("I1 = " + i1) }
       if scan.proto == "awg31" {
         for (key, name) in fields.sorted(by: { $0.key < $1.key }) {
           if let value = options[key], !value.isEmpty { lines.append(name + " = " + value) }
@@ -692,6 +727,129 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
     ]
     return Data(lines.joined(separator: "\n").utf8)
   }
+  var clientFormats: [String] {
+    let opts = ScanArguments(scan.options)
+    if opts.enabled("table-off") { return [] }
+    let chain = !(opts["through"] ?? "").isEmpty
+    let inner = chain ? opts["inner-proto"] ?? "wg" : scan.proto
+    if chain && inner != "wg" { return [] }
+    let outer = chain ? opts["proto"] ?? "wg" : inner
+    return inner == "wg" && outer == "wg" && (opts["dns"] ?? "").isEmpty
+      ? ["xray", "sing-box"] : ["xray"]
+  }
+
+  func clientConfig(_ ep: Endpoint, format: String) throws -> Data {
+    let invalid = Failure(tr("Параметры профиля не подходят для этого формата."))
+    guard clientFormats.contains(format) else { throw invalid }
+    let options = ScanArguments(scan.options)
+    func address(_ endpoint: String) throws -> (String, Int) {
+      guard let url = URLComponents(string: "http://" + endpoint), let host = url.host,
+        let port = url.port, (1...65535).contains(port)
+      else { throw invalid }
+      return (host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), port)
+    }
+    func dnsServers(_ list: String) -> [String] {
+      list.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+    }
+    let native = try config(ep)
+    var entries = [[String: Any]]()
+    if scan.proto.hasPrefix("masque") {
+      let (host, port) = try address(ep.id)
+      guard let account = try JSONSerialization.jsonObject(with: native) as? [String: String],
+        let ip = account[options.enabled("ipv6") ? "ipv6" : "ipv4"],
+        let key = account["private_key"], let pub = account["endpoint_pub_key"]
+      else { throw invalid }
+      let h2 = scan.proto == "masque-h2"
+      var settings: [String: Any] = ["address": host, "port": port]
+      if !options.enabled("no-dns") {
+        settings["remoteDNS"] = dnsServers(options.dnsList)
+      }
+      let stream: [String: Any] = [
+        "method": "masque", "security": "tls",
+        "tlsSettings": [
+          "serverName": options["masque-sni"] ?? "consumer-masque.cloudflareclient.com",
+          "alpn": [h2 ? "h2" : "h3"],
+        ] as [String: Any],
+        "masqueSettings": [
+          "warp": ["privateKey": key, "publicKey": pub, "address": [ip]] as [String: Any]
+        ],
+      ]
+      entries.append([
+        "tag": h2 ? "MASQUE H2 WARP" : "MASQUE H3 WARP", "protocol": "masque", "settings": settings,
+        "streamSettings": stream,
+      ])
+    } else {
+      let profiles = String(decoding: native, as: UTF8.self).components(separatedBy: "[Interface]")
+        .dropFirst()
+      let chain = !(options["through"] ?? "").isEmpty
+      guard profiles.count == (chain ? 2 : 1) else { throw invalid }
+      for (index, profile) in profiles.enumerated() {
+        var values = [String: String]()
+        for line in profile.components(separatedBy: .newlines) where !line.hasPrefix("#") {
+          if let sep = line.range(of: " = ") {
+            values[String(line[..<sep.lowerBound])] = String(line[sep.upperBound...])
+          }
+        }
+        guard let ip = values["Address"], let priv = values["PrivateKey"],
+          let pub = values["PublicKey"],
+          let endpoint = values["Endpoint"], let allowed = values["AllowedIPs"],
+          let keepAlive = Int(values["PersistentKeepalive"] ?? "")
+        else { throw invalid }
+        guard let mtu = Int(values["MTU"] ?? "0") else { throw invalid }
+        let clientMTU = mtu == 0 ? 1280 : mtu
+        let awg = values["Jc"] != nil
+        let tag =
+          (awg ? "AWG WARP" : "WG WARP") + (chain ? (index == 0 ? " OUTER" : "-in-WARP") : "")
+        var entry: [String: Any]
+        if format == "sing-box" {
+          let (host, port) = try address(endpoint)
+          let peer: [String: Any] = [
+            "address": host, "port": port, "public_key": pub, "allowed_ips": [allowed],
+            "persistent_keepalive_interval": keepAlive,
+          ]
+          entry = [
+            "type": "wireguard", "tag": tag, "mtu": clientMTU, "address": [ip], "private_key": priv,
+            "peers": [peer],
+          ]
+          if index == 1 { entry["detour"] = entries[0]["tag"] }
+        } else {
+          let peer: [String: Any] = [
+            "publicKey": pub, "endpoint": endpoint, "allowedIPs": [allowed], "keepAlive": keepAlive,
+          ]
+          var settings: [String: Any] = [
+            "address": [ip], "secretKey": priv, "mtu": clientMTU, "peers": [peer],
+          ]
+          if awg {
+            for name in ["Jc", "Jmin", "Jmax"] {
+              guard let value = Int(values[name] ?? "") else { throw invalid }
+              settings[name.lowercased()] = value
+            }
+            for i in 1...4 {
+              settings["s" + String(i)] = 0
+              settings["h" + String(i)] = String(i)
+            }
+            settings["i1"] = values["I1"]
+            for name in fields.values {
+              settings[name.prefix(1).lowercased() + name.dropFirst()] = values[name]
+            }
+            settings["randomTrailers"] = values["RandomTrailers"] == "on"
+            settings["disableCookies"] = values["DisableCookies"] == "on"
+          } else if let dns = values["DNS"] {
+            settings["remoteDNS"] = dnsServers(dns)
+          }
+          entry = ["tag": tag, "protocol": awg ? "amneziawg" : "wireguard", "settings": settings]
+          if index == 1 {
+            entry["streamSettings"] = ["sockopt": ["dialerProxy": entries[0]["tag"]]]
+          }
+        }
+        entries.append(entry)
+      }
+    }
+    return try JSONSerialization.data(
+      withJSONObject: entries, options: [.prettyPrinted, .sortedKeys])
+  }
+
   func writeConfig(_ data: Data, to url: URL) throws {
     let accountFile = try scanFileURL(
       scan.account.isEmpty ? account.path : scan.account, relativeTo: dir)
@@ -705,11 +863,14 @@ private func sameScanFile(_ lhs: URL, _ rhs: URL) -> Bool {
       rename(tmp.path, url.path) == 0
     else { throw POSIXError(.EIO) }
   }
-  func export(_ ep: Endpoint) {
+  func export(_ ep: Endpoint, format: String) {
     do {
-      let data = try config(ep)
+      let data = format == "native" ? try config(ep) : try clientConfig(ep, format: format)
       let panel = NSSavePanel()
-      panel.nameFieldStringValue = ep.configFilename(proto: scan.proto)
+      let filename = ep.configFilename(proto: scan.proto)
+      panel.nameFieldStringValue =
+        format == "native"
+        ? filename : (filename as NSString).deletingPathExtension + "-" + format + ".json"
       if panel.runModal() == .OK, let url = panel.url {
         try writeConfig(data, to: url)
       }

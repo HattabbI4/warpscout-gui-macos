@@ -39,6 +39,15 @@ import Foundation
           #"{"event":"endpoint","endpoint":{"endpoint":"192.0.2.\#(suffix):2408","node":"\#(node)","node_country":"\#(country)","loss_pct":\#(loss),"ping_ms":\#(delay)}}"#
         )
       }
+      if CommandLine.arguments.contains("speed") {
+        print(#"{"event":"progress","phase":"speed","done":1,"total":3}"#)
+        if FileManager.default.fileExists(atPath: "finish-speed") {
+          print(
+            #"{"event":"done","result":{"working":[{"endpoint":"192.0.2.2:2408","speed_mbps":10}],"proto":"wg","best":"192.0.2.2:2408"}}"#
+          )
+          return
+        }
+      }
     } else {
       try! JSONEncoder().encode(Array(CommandLine.arguments.dropFirst(2))).write(
         to: URL(fileURLWithPath: "proxy-args"), options: .atomic)
@@ -165,6 +174,90 @@ import Foundation
     print("PASS AWG 3.1 scan defaults, explicit overrides, partial export and saved SOCKS settings")
   }
 
+  @MainActor static func checkClientExport(in directory: URL) throws {
+    let e = Engine(dir: directory)
+    e.scan.account = e.account.path
+    try Data(
+      #"{"private_key":"priv","peer_public_key":"pub","outer":{"private_key":"outer","peer_public_key":"outer-pub"},"masque":{"id":"id","token":"token","private_key":"mpriv","peer_public_key":"mpub","ipv4":"10.0.0.1","ipv6":"::1"}}"#
+        .utf8
+    ).write(to: e.account)
+    func row(_ address: String, _ tun: Double, _ ping: Double, _ speed: Double) -> Endpoint {
+      Endpoint(
+        endpoint: address, node: nil, node_city: nil, node_country: nil, seen_as: nil,
+        tun_ping_ms: tun, ping_ms: ping, loss_pct: 0, speed_mbps: speed, torn: false)
+    }
+    let ep = row("[2001:db8::1]:500", 10.91, 2, 1)
+    let other = row("192.0.2.2:500", 10.12, 3, 5)
+    precondition(ep.ranksBefore(other))
+    precondition(row("b", 0.201, 2, 1).ranksBefore(row("a", 0.204, 3, 1)))
+    func entries(_ format: String) throws -> [[String: Any]] {
+      try JSONSerialization.jsonObject(with: e.clientConfig(ep, format: format)) as! [[String: Any]]
+    }
+    e.scan.proto = "wg"
+    let wg = try entries("sing-box")[0]
+    let peer = (wg["peers"] as! [[String: Any]])[0]
+    precondition(peer["address"] as? String == "2001:db8::1" && peer["port"] as? Int == 500)
+    let xwg = try entries("xray")[0]["settings"] as! [String: Any]
+    precondition(xwg["remoteDNS"] as? [String] == ["1.1.1.1", "1.0.0.1"])
+    e.scan.options = ["-dns", "9.9.9.9, ,", "-mtu", "0x578"]
+    let custom = try entries("xray")[0]["settings"] as! [String: Any]
+    precondition(custom["remoteDNS"] as? [String] == ["9.9.9.9"] && custom["mtu"] as? Int == 1400)
+    for (input, expected) in [
+      ("+0X_578", 1400), ("0b101_0", 10), ("0o10", 8), ("-010", -8), ("00", 0),
+    ] {
+      let value = try ScanArguments(["-mtu", input]).integer("mtu")
+      precondition(value == expected)
+    }
+    for input in ["0x", "09", "1__0", "0b2", "1_"] {
+      precondition((try? ScanArguments(["-mtu", input]).integer("mtu")) == nil)
+    }
+    precondition(e.clientFormats == ["xray"])
+    e.scan.options = ["-through", "192.0.2.3"]
+    let profile =
+      "[Interface]\nAddress = 10.0.0.1/32\nPrivateKey = {private}\n[Peer]\nPublicKey = {public}\nEndpoint = 192.0.2.3:2408\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n"
+    e.scan.nativeProfile = profile + profile
+    let chain = try entries("sing-box")
+    precondition(chain.count == 2 && chain[1]["detour"] as? String == chain[0]["tag"] as? String)
+    precondition(
+      chain[0]["private_key"] as? String == "outer" && chain[1]["private_key"] as? String == "priv")
+    let xchain = try entries("xray")
+    for (index, host, port, endpoint) in [
+      (0, "192.0.2.3", 2408, "192.0.2.3:2408"), (1, "2001:db8::1", 500, ep.id),
+    ] {
+      let peer = (chain[index]["peers"] as! [[String: Any]])[0]
+      precondition(peer["address"] as? String == host && peer["port"] as? Int == port)
+      let settings = xchain[index]["settings"] as! [String: Any]
+      let xpeer = (settings["peers"] as! [[String: Any]])[0]
+      precondition(xpeer["endpoint"] as? String == endpoint)
+    }
+    let stream = xchain[1]["streamSettings"] as! [String: [String: String]]
+    precondition(stream["sockopt"]?["dialerProxy"] == xchain[0]["tag"] as? String)
+    e.scan.options += ["-inner-proto", "awg"]
+    precondition(e.clientFormats.isEmpty)
+    e.scan.nativeProfile = nil
+    e.scan.proto = "awg31"
+    e.scan.options = ["-padding", "16-128", "-random-trailers=true", "-jc", "010"]
+    let awg = try entries("xray")[0]["settings"] as! [String: Any]
+    precondition(
+      awg["randomTrailers"] as? Bool == true && awg["contentPaddingAddition"] as? String == "16-128"
+    )
+    precondition(awg["jc"] as? Int == 8)
+    precondition(e.clientFormats == ["xray"])
+    for proto in ["masque", "masque-h2"] {
+      e.scan.proto = proto
+      e.scan.options = ["-masque-sni", "test.example", "-6", "-dns", "9.9.9.9, ,"]
+      let masque = try entries("xray")[0]
+      precondition((masque["settings"] as! [String: Any])["remoteDNS"] as? [String] == ["9.9.9.9"])
+      let tls = (masque["streamSettings"] as! [String: Any])["tlsSettings"] as! [String: Any]
+      precondition(
+        tls["serverName"] as? String == "test.example"
+          && tls["alpn"] as? [String] == [proto == "masque" ? "h3" : "h2"])
+    }
+    e.scan.options = ["-table-off"]
+    precondition(e.clientFormats.isEmpty)
+    print("PASS offline selected-server exports and v0.19 ordering")
+  }
+
   @MainActor static func main() async throws {
     if let command = CommandLine.arguments.dropFirst().first {
       fixture(command)
@@ -173,10 +266,21 @@ import Foundation
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let engine = Engine(dir: directory, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+    try checkClientExport(in: directory.appendingPathComponent("export"))
     try await checkAWG31Settings(in: directory.appendingPathComponent("awg31"))
     try await checkPathConflicts(
       in: directory.appendingPathComponent("collisions", isDirectory: true))
     try Data("{}".utf8).write(to: engine.account)
+    let speed = Task { await engine.start(["-best-by", "speed"]) }
+    try await until { engine.phase.contains("1/3") }
+    precondition(engine.scan.rows.count == 3 && engine.scan.best == nil)
+    engine.stop()
+    await speed.value
+    let stopped = Engine(dir: directory).scan
+    precondition(stopped.rows.count == 3 && stopped.best == nil)
+    try Data().write(to: directory.appendingPathComponent("finish-speed"))
+    await engine.start(["-best-by", "speed"])
+    precondition(engine.scan.best == "192.0.2.2:2408")
     let scan = Task { await engine.start(["-p", "awg"]) }
     try await until { engine.scan.rows.count == 3 }
     let order = [3, 2, 1].map { "192.0.2.\($0):2408" }

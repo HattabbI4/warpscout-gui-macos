@@ -196,3 +196,6 @@
 "Ядро не смогло сообщить версию." = "The core could not report its version.";
 "Ядро не ответило на команду version." = "The core did not respond to the version command.";
 "Другая копия WarpScout уже изменяет ядро. Повторите позже." = "Another copy of WarpScout is updating the core. Try again later.";
+"Нативный профиль" = "Native profile";
+"Параметры профиля не подходят для этого формата." = "The profile settings are incompatible with this format.";
+"Некорректное целое число для параметра" = "Invalid integer for option";
